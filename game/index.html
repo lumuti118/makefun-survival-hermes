@@ -1,111 +1,91 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ashfall Isle — Survive 5 Nights</title>
-  <link rel="stylesheet" href="./style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ashfall Isle — Survive 5 Nights</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div id="wrap">
-    <canvas id="game" width="1280" height="720" aria-label="Ashfall Isle survival game"></canvas>
+<div id="wrap">
+  <canvas id="game" width="960" height="600"></canvas>
 
-    <div id="hud">
-      <div class="topbar">
-        <span id="hud-day">DAY 1 / 6</span>
-        <span id="hud-phase">Day 1 — Morning</span>
-        <span id="hud-clock">01:15 to dusk</span>
-        <span id="weather">☀️ Clear</span>
-        <span id="threat">No wolves near</span>
+  <div id="hud" class="hidden">
+    <div id="topbar">
+      <div id="clock"><span id="day-label">Day 1</span><span id="phase-label">Morning</span></div>
+      <div id="bars">
+        <div class="bar"><span class="bar-name">Health</span><div class="bar-track"><div id="hp-fill" class="bar-fill hp"></div></div><span id="hp-num" class="bar-num">100</span></div>
+        <div class="bar"><span class="bar-name">Hunger</span><div class="bar-track"><div id="hunger-fill" class="bar-fill hunger"></div></div><span id="hunger-num" class="bar-num">100</span></div>
+        <div class="bar"><span class="bar-name">Warmth</span><div class="bar-track"><div id="warmth-fill" class="bar-fill warmth"></div></div><span id="warmth-num" class="bar-num">100</span></div>
       </div>
-      <div class="stats">
-        <div class="row">
-          <span class="label">HP</span>
-          <div class="bar"><div id="hud-hp-fill"></div></div>
-          <span id="hud-hp-text">100/100</span>
-        </div>
-        <div class="row">
-          <span class="label">Hunger</span>
-          <div class="bar"><div id="hud-hunger-fill"></div></div>
-          <span id="hud-hunger-text">100/100</span>
-        </div>
-      </div>
+      <div id="nights">Night <span id="night-num">0</span> / 5</div>
     </div>
 
-    <div id="side-left">
-      <h3>OBJECTIVES</h3>
-      <ul id="obj-list"></ul>
-      <h3>LOG</h3>
-      <div id="log"></div>
-    </div>
+    <div id="side">
+      <div id="inventory">
+        <div class="inv-title">Pack</div>
+        <div class="inv-row"><span class="inv-ico">🪵</span>Wood <b id="inv-wood">0</b></div>
+        <div class="inv-row"><span class="inv-ico">🪨</span>Stone <b id="inv-stone">0</b></div>
+        <div class="inv-row"><span class="inv-ico">🌿</span>Fiber <b id="inv-fiber">0</b></div>
+        <div class="inv-row"><span class="inv-ico">🫐</span>Berries <b id="inv-berries">0</b></div>
+        <div class="inv-row"><span class="inv-ico">🍖</span>Meat <b id="inv-meat">0</b></div>
+        <div class="inv-row"><span class="inv-ico">🔥</span>Torches <b id="inv-torch">0</b></div>
+        <div class="inv-row"><span class="inv-ico">🪓</span>Axe <b id="inv-axe">—</b></div>
+        <div class="inv-row"><span class="inv-ico">🔱</span>Spear <b id="inv-spear">—</b></div>
+      </div>
 
-    <div id="side-right">
-      <h3>PACK</h3>
-      <div class="inv-grid">
-        <div class="inv-row"><span>🪵 Wood</span><span id="inv-wood">0</span></div>
-        <div class="inv-row"><span>🪨 Stone</span><span id="inv-stone">0</span></div>
-        <div class="inv-row"><span>🌾 Fiber</span><span id="inv-fiber">0</span></div>
-        <div class="inv-row"><span>🫐 Berries</span><span id="inv-berry">0</span></div>
-        <div class="inv-row"><span>🍖 Raw meat</span><span id="inv-meat">0</span></div>
-        <div class="inv-row"><span>🍗 Cooked</span><span id="inv-cooked">0</span></div>
-        <div class="inv-row"><span>🗡️ Spear</span><span id="inv-spear">—</span></div>
+      <div id="objectives">
+        <div class="inv-title">To survive</div>
+        <ul id="obj-list"></ul>
       </div>
     </div>
 
-    <div id="craft-bar">
-      <button data-craft="campfire">🔥 Campfire <small>5🪵 3🪨 [1]</small></button>
-      <button data-craft="shelter">⛺ Shelter <small>8🪵 4🌾 [2]</small></button>
-      <button data-craft="spearWood">🗡️ Wooden Spear <small>3🪵 [3]</small></button>
-      <button data-craft="spearStone">🗡️ Stone Spear <small>3🪵 2🪨 [4]</small></button>
-      <button data-craft="pyre">📡 Signal Pyre <small>12🪵 6🪨 6🌾 [5]</small></button>
-      <button data-eat="berry">🫐 Eat berry [Q]</button>
-      <button data-eat="cooked">🍗 Eat cooked [X]</button>
-      <button data-cook="1">🍳 Cook meat [C]</button>
+    <div id="craftbar">
+      <button class="craft" id="craft-torch" data-craft="torch" title="Torch — 2 wood, 1 fiber">🔥 Torch <small>2🪵 1🌿</small></button>
+      <button class="craft" id="craft-axe" data-craft="axe" title="Stone Axe — 2 wood, 2 stone">🪓 Axe <small>2🪵 2🪨</small></button>
+      <button class="craft" id="craft-spear" data-craft="spear" title="Spear — 3 wood, 2 stone">🔱 Spear <small>3🪵 2🪨</small></button>
+      <button class="craft" id="craft-shelter" data-craft="shelter" title="Shelter — 6 wood, 4 stone">⛺ Shelter <small>6🪵 4🪨</small></button>
+      <button class="craft" id="eat-btn" title="Eat a berry (+30 hunger) — key Q">🫐 Eat <small>Q</small></button>
     </div>
 
-    <div id="msg"></div>
-    <div id="hint">WASD/arrows move · Click / Space attack · E interact · 1-5 craft · Q eat berry · X eat cooked · C cook · P pause</div>
-
-    <div id="title-screen">
-      <img id="title-art-img" src="./assets/hero.jpg" alt="Ashfall Isle at dusk">
-      <h1>ASHFALL ISLE</h1>
-      <p class="tag">Survive 5 nights. Light the signal pyre. Go home.</p>
-      <div id="title-features">5 nights · day/night cycle · gather &amp; craft · ember wolves · trader Mara · signal-pyre finale</div>
-      <button id="btn-start">▶ Begin — wash ashore</button>
-      <p class="controls">WASD move · Click/Space attack · E interact · 1–5 craft · Q/X eat · C cook · P pause</p>
-    </div>
-
-    <div id="win-screen" class="hidden">
-      <h1>🏆 RESCUED!</h1>
-      <div id="win-stats"></div>
-      <button id="btn-again">Play again</button>
-    </div>
-
-    <div id="over-screen" class="hidden">
-      <h1>💀 THE ISLAND KEEPS YOU</h1>
-      <div id="over-reason"></div>
-      <button id="btn-restart">Try again</button>
-    </div>
-
-    <div id="pause-screen" class="hidden">
-      <h1>PAUSED</h1>
-      <p>Press P to resume.</p>
-    </div>
-
-    <div id="dialog" class="hidden">
-      <h2 id="dialog-title"></h2>
-      <div id="dialog-body"></div>
-      <div id="dialog-buttons"></div>
-    </div>
-
-    <p id="status" role="status" aria-live="polite"></p>
+    <div id="prompt" class="hidden"></div>
+    <div id="log"></div>
+    <div id="toast" class="hidden"></div>
   </div>
 
-  <script src="./src/util.js"></script>
-  <script src="./src/state.js"></script>
-  <script src="./src/world.js"></script>
-  <script src="./src/input.js"></script>
-  <script src="./src/ui.js"></script>
-  <script src="./src/main.js"></script>
+  <div id="start-screen" class="overlay">
+    <h1>ASHFALL ISLE</h1>
+    <p class="tagline">Five nights. One signal fire. Dawn is the only rescue.</p>
+    <p class="story">Your boat broke on the black sand and the volcano never stops
+      coughing ash. Mara the trader keeps a hut by the campfire. Gather wood,
+      stone, fiber and berries. Craft a torch, an axe, a spear, a shelter.
+      Read the three stone tablets the old keepers left. Build the signal
+      pyre at the stone circle, light it — and live to see the dawn of day six.</p>
+    <div class="controls">
+      <div><b>WASD / arrows</b> — move</div>
+      <div><b>E</b> — gather · chop · talk · build · light</div>
+      <div><b>Space</b> — attack &nbsp; <b>Q</b> — eat a berry</div>
+      <div><b>1–4</b> — craft &nbsp; <b>P</b> — pause &nbsp; <b>M</b> — mute</div>
+      <div>Ember wolves hunt at night. Fire keeps them — and the cold — away.</div>
+    </div>
+    <button id="start-btn">Begin — Day 1</button>
+    <p class="hint">Best on desktop Chrome · keyboard + mouse · no downloads, no network</p>
+  </div>
+
+  <div id="pause-screen" class="overlay hidden">
+    <h1>Paused</h1>
+    <p class="tagline">The ash waits for no one. Press P to keep going.</p>
+    <button id="resume-btn">Resume</button>
+  </div>
+
+  <div id="end-screen" class="overlay hidden">
+    <h1 id="end-title">Rescued</h1>
+    <p id="end-text" class="tagline"></p>
+    <div id="end-stats" class="controls"></div>
+    <button id="again-btn">Play again</button>
+  </div>
+</div>
+<script type="module" src="./src/main.js"></script>
 </body>
 </html>

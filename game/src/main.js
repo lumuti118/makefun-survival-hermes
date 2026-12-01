@@ -1,396 +1,280 @@
-var canvas, ctx, TIMESCALE = 1, LAST = 0;
+// main.js — Ashfall Isle: boot, game loop, camera, sound, autopilot.
+// One job: run the world. It owns the canvas, the frame loop and the
+// debug handle the play-test driver uses; the rules live in world.js.
 
-function getParam(name) {
-  try {
-    var m = new RegExp('[?&]' + name + '=([^&]*)').exec(location.search);
-    return m ? decodeURIComponent(m[1]) : null;
-  } catch (e) { return null; }
+import { createWorld, updateWorld, drawWorld, contextAction, craft, eat, WORLD_W, WORLD_H } from './world.js';
+import { createInput } from './input.js';
+import { createUI } from './ui.js';
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const params = new URLSearchParams(location.search);
+const AUTO = params.get('auto') === '1';
+const SPEED = Math.max(1, Math.min(12, parseInt(params.get('speed') || '1', 10) || 1));
+
+const input = createInput(canvas);
+let world = createWorld();
+let running = false;
+let paused = false;
+let muted = false;
+let last = performance.now();
+let elapsed = 0;
+let logSeen = 0;
+
+const cam = { x: 0, y: 0 };
+function updateCamera() {
+  const p = world.player;
+  cam.x = Math.max(0, Math.min(WORLD_W - canvas.width, p.x - canvas.width / 2));
+  cam.y = Math.max(0, Math.min(WORLD_H - canvas.height, p.y - canvas.height / 2));
 }
+
+// ---- tiny synth: no audio files, no network, just oscillators ----
+let audioCtx = null;
+function tone(freq, dur, type, vol, delay = 0) {
+  if (muted) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') void audioCtx.resume();
+    const t0 = audioCtx.currentTime + delay;
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t0);
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t0);
+    o.stop(t0 + dur + 0.02);
+  } catch (e) { /* audio is garnish; a game without it still plays */ }
+}
+function sfx(name) {
+  if (name === 'pickup') tone(660, 0.07, 'triangle', 0.05);
+  else if (name === 'craft') { tone(520, 0.08, 'triangle', 0.06); tone(780, 0.1, 'triangle', 0.05, 0.07); }
+  else if (name === 'hurt') tone(140, 0.18, 'sawtooth', 0.07);
+  else if (name === 'wolf') tone(220, 0.25, 'sawtooth', 0.05);
+  else if (name === 'win') { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.22, 'triangle', 0.06, i * 0.12)); }
+  else if (name === 'lose') { [330, 262, 196].forEach((f, i) => tone(f, 0.25, 'sawtooth', 0.05, i * 0.15)); }
+  else if (name === 'note') { tone(880, 0.12, 'sine', 0.05); tone(1174, 0.16, 'sine', 0.04, 0.09); }
+}
+
+// Sounds follow the world's own log: a new line is a new event.
+function drainLogSounds() {
+  for (let i = logSeen; i < world.log.length; i++) {
+    const line = world.log[i];
+    if (/Wolf down|Crafted|tablet|pyre catches|ship turns/.test(line.text)) sfx(line.text.includes('Wolf down') ? 'wolf' : line.text.includes('tablet') ? 'note' : 'craft');
+    else if (line.kind === 'bad') sfx('hurt');
+    else if (/^\+\d/.test(line.text)) sfx('pickup');
+  }
+  logSeen = world.log.length;
+}
+
+const ui = createUI({
+  onCraft: (kind) => { if (running && !paused && craft(world, kind)) sfx('craft'); },
+  onEat: () => { if (running && !paused && eat(world)) sfx('pickup'); },
+  onStart: () => startGame(),
+  onResume: () => { paused = false; ui.showPause(false); },
+  onAgain: () => startGame(),
+});
 
 function startGame() {
-  var t = el('title-screen'); if (t) t.classList.add('hidden');
-  var w = el('win-screen'); if (w) w.classList.add('hidden');
-  var o = el('over-screen'); if (o) o.classList.add('hidden');
-  newGame(getParam('seed') || 'ashfall-1');
-  buildWorld(G.seed);
-  G.started = true;
-  G.over = false;
-  G.won = false;
-  G.msg = '';
-  G.pyreLit = false;
-  hideDialog();
-  addLog('Day 1 — You wash up on Ashfall Isle. Gather wood and stone before dark.');
-  addLog('Find Mara at her hut. Build a campfire before Night 1.');
-  updateHUD();
-  window.__game = G;
-}
-
-function togglePause() {
-  if (!G || !G.started || G.over) return;
-  G.paused = !G.paused;
-  var ps = el('pause-screen');
-  if (ps) { if (G.paused) ps.classList.remove('hidden'); else ps.classList.add('hidden'); }
-  addLog(G.paused ? 'Paused.' : 'Resumed.');
-  updateHUD();
-}
-
-function endGame(won, reason) {
-  if (!G || G.over) return;
-  G.over = true;
-  G.won = !!won;
-  if (won) {
-    G.pyreLit = true;
-    showWin({ nights: TOTAL_NIGHTS, kills: G.kills || 0, gathered: G.gathered || 0, crafted: G.crafted || 0, days: G.day });
-    addLog('RESCUE! A fishing boat answers your signal fire. You survived Ashfall Isle!');
-  } else {
-    showOver(reason || 'You did not survive the island.');
-  }
-  updateHUD();
-}
-
-function spawnWolves(n) {
-  for (var i = 0; i < n; i++) {
-    var edge = randInt(G.rng, 0, 3);
-    var x, y;
-    if (edge === 0) { x = randInt(G.rng, 0, WORLD_W); y = 10; }
-    else if (edge === 1) { x = WORLD_W - 10; y = randInt(G.rng, 0, WORLD_H); }
-    else if (edge === 2) { x = randInt(G.rng, 0, WORLD_W); y = WORLD_H - 10; }
-    else { x = 10; y = randInt(G.rng, 0, WORLD_H); }
-    G.wolves.push({
-      x: x, y: y, hp: 3, maxHp: 3,
-      dir: 0, speed: WOLF_SPEED + (G.day || 1) * 4,
-      atkCd: 0, flash: 0, target: null
-    });
-  }
-  addLog('Wolves howl in the dark... (' + G.wolves.length + ')');
-}
-
-function updateWolves(dt) {
-  if (!G.wolves) return;
-  var px = G.player.x, py = G.player.y;
-  for (var i = G.wolves.length - 1; i >= 0; i--) {
-    var w = G.wolves[i];
-    if (w.hp <= 0) { G.wolves.splice(i, 1); continue; }
-    var d = dist(w.x, w.y, px, py);
-    var nearFire = G.fire && G.firePos && dist(w.x, w.y, G.firePos.x, G.firePos.y) < 200;
-    var tx, ty;
-    if (nearFire) {
-      var fx = w.x - G.firePos.x, fy = w.y - G.firePos.y;
-      var fl = Math.sqrt(fx * fx + fy * fy) || 1;
-      tx = w.x + (fx / fl) * w.speed * dt * 1.4;
-      ty = w.y + (fy / fl) * w.speed * dt * 1.4;
-      w.hp -= dt * 1;
-      w.flash = Math.max(w.flash || 0, 0.1);
-      w.x = clamp(tx, 0, WORLD_W);
-      w.y = clamp(ty, 0, WORLD_H);
-    } else if (d < 700) {
-      var dx = px - w.x, dy = py - w.y;
-      var dl = Math.sqrt(dx * dx + dy * dy) || 1;
-      w.x += (dx / dl) * w.speed * dt;
-      w.y += (dy / dl) * w.speed * dt;
-      w.dir = Math.atan2(dy, dx);
-    } else {
-      w.wanderT = (w.wanderT || 0) - dt;
-      if (w.wanderT <= 0) { w.wanderT = 1 + G.rng() * 2; w.wanderDir = G.rng() * Math.PI * 2; }
-      w.x += Math.cos(w.wanderDir || 0) * w.speed * 0.25 * dt;
-      w.y += Math.sin(w.wanderDir || 0) * w.speed * 0.25 * dt;
-    }
-    w.x = clamp(w.x, 0, WORLD_W);
-    w.y = clamp(w.y, 0, WORLD_H);
-    if (w.atkCd > 0) w.atkCd -= dt;
-    if (w.flash > 0) w.flash -= dt;
-    if (dist(w.x, w.y, px, py) < 26 && w.atkCd <= 0) {
-      hurtPlayer(9 + (G.day || 1), 'A wolf mauled you.');
-      w.atkCd = 1.1;
-      var kx = px - w.x, ky = py - w.y;
-      var kl = Math.sqrt(kx * kx + ky * ky) || 1;
-      G.player.x = clamp(px + (kx / kl) * 26, 0, WORLD_W);
-      G.player.y = clamp(py + (ky / kl) * 26, 0, WORLD_H);
-    }
-  }
-}
-
-function tick(dt) {
-  if (!G || !G.started || G.over || G.paused) return;
-  G.elapsed += dt;
-  G.phaseT -= dt;
-
-  var hungerRate = (G.phase === 'night') ? (100 / 170) : (100 / 240);
-  if (G.phase === 'night' && G.shelter) hungerRate *= 0.5;
-  if (G.storm) hungerRate += 100 / 300;
-  G.hunger -= hungerRate * dt;
-
-  if (G.hunger <= 0) {
-    G.hunger = 0;
-    G.hp -= 2.5 * dt;
-    if (!G.starveWarned) { addLog('Starving!'); G.starveWarned = true; }
-  } else if (G.hunger > 0) {
-    G.starveWarned = false;
-  }
-
-  if (G.storm) {
-    var safe = false;
-    if (G.fire && G.firePos && dist(G.player.x, G.player.y, G.firePos.x, G.firePos.y) < 170) safe = true;
-    if (G.shelter) safe = true;
-    if (!safe) G.hp -= 1 * dt;
-  }
-
-  if (G.player.swing > 0) G.player.swing -= dt;
-  if (G.player.hurt > 0) G.player.hurt -= dt;
-
-  handleKeys(dt);
-  tryGather(dt);
-  updateWolves(dt);
+  world = createWorld();
+  logSeen = 0;
+  running = true;
+  paused = false;
+  elapsed = 0;
+  world.log.push({ text: 'Day 1. Gather wood, stone, fiber and berries — and find Mara by the hut.', kind: '', t: 0 });
+  ui.showGame();
+  ui.toast('Day 1 — gather before dark', 2400);
   updateCamera();
+}
 
-  if (G.phaseT <= 0) {
-    if (G.phase === 'day') {
-      G.phase = 'night';
-      G.phaseT = NIGHT_LEN;
-      spawnWolves(1 + (G.day || 1));
-      addLog('Night ' + G.day + ' falls. The wolves come out. Stay near fire!');
-      sfx('wolf');
-      if (G.day >= 3 && G.rng() < 0.5) {
-        G.storm = true; G.stormT = 25;
-        addLog('An ashfall storm rolls in! Seek fire or shelter.');
-      }
-    } else if (G.phase === 'night') {
-      G.day++;
-      if (G.day > TOTAL_NIGHTS) {
-        if (G.pyre) { G.pyreLit = true; endGame(true, 'rescued'); return; }
-        endGame(false, 'Dawn of Day 6 came with no signal fire. No one knew you were here.');
-        return;
-      }
-      G.phase = 'day';
-      G.phaseT = DAY_LEN;
-      G.storm = false;
-      G.wolves = [];
-      addLog('Dawn of Day ' + G.day + '. You survived the night. The wolves melt back into the forest.');
-    }
+function endStatsHtml() {
+  const s = world.stats;
+  const rows = [
+    ['Nights survived', `${world.night} / 5`],
+    ['Wood cut', `${s.woodCut}`],
+    ['Stone mined', `${s.stoneMined}`],
+    ['Berries picked', `${s.berriesPicked}`],
+    ['Tablets read', `${s.notesFound} / 3`],
+    ['Wolves defeated', `${s.wolvesKilled}`],
+    ['Things crafted', `${s.crafted}`],
+    ['Time on the isle', `${Math.floor(world.time / 60)}m ${Math.floor(world.time % 60)}s`],
+  ];
+  return rows.map(([k, v]) => `<div>${k}: <b>${v}</b></div>`).join('');
+}
+
+let endShown = false;
+function checkEnd() {
+  if (!running || endShown) return;
+  if (world.won) {
+    endShown = true;
+    sfx('win');
+    ui.showEnd(true, '', endStatsHtml());
+  } else if (world.lost) {
+    endShown = true;
+    sfx('lose');
+    ui.showEnd(false, world.loseReason, endStatsHtml());
+  }
+}
+
+// ---- autopilot: plays the game through the same input a human uses ----
+// Only on when the page is opened with ?auto=1. The driver uses it to
+// prove the game is winnable; a human player never sees it.
+const auto = { target: null, thinkT: 0, stuckT: 0, lastX: 0, lastY: 0 };
+
+function autoThink() {
+  const p = world.player;
+  const inv = world.inv;
+  const v = input.virtual;
+
+  // Eat before hunger bites.
+  if (p.hunger < 45 && (inv.berries > 0 || inv.meat > 0)) input.pressed.add('eat');
+
+  // Craft what we can afford, cheapest survival first.
+  if (inv.torch === 0 && inv.wood >= 2 && inv.fiber >= 1) { input.pressed.add('craft1'); return; }
+  if (!inv.axe && inv.wood >= 2 && inv.stone >= 2) { input.pressed.add('craft2'); return; }
+  if (!inv.spear && inv.wood >= 3 && inv.stone >= 2 && world.night >= 1) { input.pressed.add('craft3'); return; }
+  if (!inv.shelter && inv.wood >= 6 && inv.stone >= 4 && world.day >= 2) { input.pressed.add('craft4'); return; }
+
+  // Wolves at night: fight them if we have a weapon, else fall back to fire.
+  const nearWolf = world.wolves.length > 0
+    ? world.wolves.reduce((a, b) => (Math.hypot(a.x - p.x, a.y - p.y) < Math.hypot(b.x - p.x, b.y - p.y) ? a : b))
+    : null;
+  if (world.phase === 'night' && nearWolf) {
+    const d = Math.hypot(nearWolf.x - p.x, nearWolf.y - p.y);
+    if (d < 70) { v.attack = true; v.x = 0; v.y = 0; return; }
+    if (d < 160 && !inv.spear && !inv.axe) { auto.target = { x: world.camp.x, y: world.camp.y, r: 60 }; }
+    else if (d < 200) { auto.target = { x: nearWolf.x, y: nearWolf.y, r: 44 }; return; }
   }
 
-  if (G.storm) {
-    G.stormT -= dt;
-    if (G.stormT <= 0) G.storm = false;
+  // The pyre is the goal: build it, then light it.
+  if (!world.pyre.built && inv.wood >= 10 && inv.stone >= 4) {
+    auto.target = { x: world.circle.x, y: world.circle.y, r: 70 };
+    if (Math.hypot(p.x - world.circle.x, p.y - world.circle.y) < 80) v.interact = true;
+    return;
   }
-
-  if (G.msgT > 0) { G.msgT -= dt; if (G.msgT <= 0) G.msg = ''; }
-
-  if (G.hp <= 0 && !G.over) {
-    endGame(false, 'The island took you. Your story ends here.');
+  if (world.pyre.built && !world.pyre.lit && inv.torch >= 1) {
+    auto.target = { x: world.circle.x, y: world.circle.y, r: 70 };
+    if (Math.hypot(p.x - world.circle.x, p.y - world.circle.y) < 80) v.interact = true;
     return;
   }
 
-  updateHUD();
-}
-
-function render() {
-  if (!ctx) return;
-  ctx.clearRect(0, 0, VIEW_W, VIEW_H);
-  if (!G || !G.started) {
-    if (SPRITES && SPRITES.hero && SPRITES.hero.width) {
-      try { ctx.drawImage(SPRITES.hero, 0, 0, VIEW_W, VIEW_H); } catch (e) {}
-    }
-    var g = ctx.createLinearGradient(0, 0, 0, VIEW_H);
-    g.addColorStop(0, '#0b0e14');
-    g.addColorStop(1, '#1a1210');
-    ctx.fillStyle = g;
-    ctx.globalAlpha = 0.85;
-    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-    ctx.globalAlpha = 1;
+  // Mara's free torch, early.
+  if (!world.mara.met && inv.torch === 0 && world.day === 1) {
+    auto.target = { x: world.mara.x, y: world.mara.y, r: 50 };
+    if (Math.hypot(p.x - world.mara.x, p.y - world.mara.y) < 56) v.interact = true;
     return;
   }
-  drawWorld(ctx, CAM);
-  drawSky(ctx, CAM);
-}
 
-function loop(ts) {
-  var dt = clamp((ts - LAST) / 1000, 0, 0.05);
-  LAST = ts;
-  tick(dt * TIMESCALE);
-  render();
-  if (G && G.paused) updateHUD();
-  requestAnimationFrame(loop);
-}
-
-function applyShot(name) {
-  if (!G) return false;
-  var n = String(name || '').toLowerCase();
-
-  function placeNearTree() {
-    if (G.nodes) {
-      var best = null, bd = 1e9;
-      var p0 = { x: WORLD_W / 2, y: WORLD_H / 2 };
-      for (var i = 0; i < G.nodes.length; i++) {
-        var nd = G.nodes[i];
-        if (nd.type === 'tree') {
-          var d = dist(nd.x, nd.y, p0.x, p0.y);
-          if (d < bd) { bd = d; best = nd; }
-        }
-      }
-      if (best) { G.player.x = best.x - 30; G.player.y = best.y + 10; }
-    }
+  // Night: hold the fire, swing at anything that comes close.
+  if (world.phase === 'night') {
+    auto.target = { x: world.camp.x, y: world.camp.y + 30, r: 60 };
+    if (nearWolf && Math.hypot(nearWolf.x - p.x, nearWolf.y - p.y) < 80) v.attack = true;
+    return;
   }
 
-  function clearWolves() { G.wolves = []; }
-
-  if (n === 'start') {
-    G.day = 1; G.phase = 'day'; G.phaseT = 60;
-    G.inv = { wood: 11, stone: 4, fiber: 2, berry: 3, meat: 0, cooked: 0 };
-    G.spear = 0;
-    if (G.player) { G.hp = 100; G.player.stamina = 100; G.player.swing = 0; G.player.hurt = 0; }
-    placeNearTree();
-    if (G.objectives) {
-      setObjective('gather-wood', true);
-    }
-    addLog('Gathered wood (+3).');
-    addLog('Found stone near the shore.');
-    updateHUD();
-    window.__game = G;
-    return true;
+  // Day: gather what we need most, nearest first. Detour for tablets.
+  const unread = world.notes.find((n) => !n.found);
+  if (unread && Math.hypot(unread.x - p.x, unread.y - p.y) < 420) {
+    auto.target = { x: unread.x, y: unread.y, r: 30 };
+    return;
   }
-
-  if (n === 'night') {
-    G.day = 2; G.phase = 'night'; G.phaseT = 28;
-    G.inv = { wood: 12, stone: 5, fiber: 4, berry: 2, meat: 1, cooked: 1 };
-    G.spear = 1;
-    G.shelter = false;
-    G.storm = false;
-    if (G.player) { G.hp = 78; G.player.stamina = 74; G.player.swing = 0; G.player.hurt = 0; }
-    G.fire = true;
-    var fx = G.player.x + 60, fy = G.player.y + 20;
-    G.firePos = { x: clamp(fx, 0, WORLD_W), y: clamp(fy, 0, WORLD_H) };
-    clearWolves();
-    for (var i = 0; i < 3; i++) {
-      var a = (i / 3) * Math.PI * 2 + 0.4;
-      var r = 200 + i * 55;
-      var wx = clamp(G.player.x + Math.cos(a) * r, 0, WORLD_W);
-      var wy = clamp(G.player.y + Math.sin(a) * r, 0, WORLD_H);
-      G.wolves.push({ x: wx, y: wy, hp: 3, maxHp: 3, dir: a, speed: WOLF_SPEED + G.day * 4, atkCd: 0, flash: 0, target: null });
-    }
-    if (G.objectives) {
-      setObjective('gather-wood', true);
-      setObjective('campfire', true);
-      setObjective('meet-mara', true);
-    }
-    addLog('The fire crackles. The wolves circle.');
-    addLog('Night 2 — keep the flames alive.');
-    updateHUD();
-    window.__game = G;
-    return true;
+  const need = [];
+  if (inv.wood < 12 || !world.pyre.built) need.push('tree');
+  if (inv.stone < 6 || !world.pyre.built) need.push('rock');
+  if (inv.fiber < 3) need.push('bush');
+  if (inv.berries < 4 || p.hunger < 70) need.push('berry');
+  let best = null;
+  let bestD = Infinity;
+  for (const n of world.nodes) {
+    if (n.gone > 0 || !need.includes(n.kind)) continue;
+    const d = Math.hypot(n.x - p.x, n.y - p.y);
+    if (d < bestD) { bestD = d; best = n; }
   }
-
-  if (n === 'pyre') {
-    G.day = 5; G.phase = 'day'; G.phaseT = 40;
-    G.inv = { wood: 14, stone: 8, fiber: 7, berry: 4, meat: 2, cooked: 2 };
-    G.spear = 2;
-    G.fire = true;
-    G.shelter = true;
-    G.storm = false;
-    G.pyre = true;
-    G.pyreLit = false;
-    if (G.player) { G.hp = 92; G.player.stamina = 88; G.player.swing = 0; G.player.hurt = 0; }
-    clearWolves();
-    var cx = (typeof G.circle !== 'undefined' && G.circle) ? G.circle.x : (WORLD_W / 2);
-    var cy = (typeof G.circle !== 'undefined' && G.circle) ? G.circle.y : (WORLD_H / 2);
-    G.player.x = clamp(cx - 70, 0, WORLD_W);
-    G.player.y = clamp(cy + 30, 0, WORLD_H);
-    G.firePos = { x: clamp(G.player.x + 40, 0, WORLD_W), y: clamp(G.player.y + 10, 0, WORLD_H) };
-    G.shelterPos = { x: clamp(G.player.x - 90, 0, WORLD_W), y: clamp(G.player.y + 60, 0, WORLD_H) };
-    if (G.objectives) {
-      setObjective('gather-wood', true);
-      setObjective('meet-mara', true);
-      setObjective('campfire', true);
-      setObjective('shelter', true);
-      setObjective('spear', true);
-      setObjective('pyre', true);
-    }
-    addLog('The signal pyre is built. Light it before Day 6.');
-    addLog('Mara: "One more night. Then you go home."');
-    updateHUD();
-    window.__game = G;
-    return true;
+  if (best) {
+    auto.target = { x: best.x, y: best.y, r: 52 };
+    if (bestD < 58) v.interact = true;
+    return;
   }
-
-  if (n === 'win') {
-    // Set up like pyre
-    G.day = 6; G.phase = 'day'; G.phaseT = 70;
-    G.inv = { wood: 14, stone: 8, fiber: 7, berry: 4, meat: 2, cooked: 2 };
-    G.spear = 2;
-    G.fire = true;
-    G.shelter = true;
-    G.storm = false;
-    G.pyre = true;
-    G.pyreLit = true;
-    if (G.player) { G.hp = 90; G.player.stamina = 85; G.player.swing = 0; G.player.hurt = 0; }
-    clearWolves();
-    var cx2 = (typeof G.circle !== 'undefined' && G.circle) ? G.circle.x : (WORLD_W / 2);
-    var cy2 = (typeof G.circle !== 'undefined' && G.circle) ? G.circle.y : (WORLD_H / 2);
-    G.player.x = clamp(cx2 - 70, 0, WORLD_W);
-    G.player.y = clamp(cy2 + 30, 0, WORLD_H);
-    G.firePos = { x: clamp(G.player.x + 40, 0, WORLD_W), y: clamp(G.player.y + 10, 0, WORLD_H) };
-    G.shelterPos = { x: clamp(G.player.x - 90, 0, WORLD_W), y: clamp(G.player.y + 60, 0, WORLD_H) };
-    G.kills = 4; G.gathered = 57; G.crafted = 5;
-    if (G.objectives) {
-      setObjective('gather-wood', true);
-      setObjective('meet-mara', true);
-      setObjective('campfire', true);
-      setObjective('shelter', true);
-      setObjective('spear', true);
-      setObjective('pyre', true);
-      setObjective('survive', true);
-    }
-    addLog('The signal pyre blazes against the grey sky...');
-    G.over = false; G.won = false;
-    updateHUD();
-    endGame(true, 'rescued');
-    window.__game = G;
-    return true;
-  }
-
-  return false;
+  // Nothing needed: drift to camp and wait for the next phase.
+  auto.target = { x: world.camp.x, y: world.camp.y + 40, r: 60 };
 }
 
-window.__game = null;
-window.__ashfall = {
-  startGame: startGame,
-  endGame: endGame,
-  craft: function () { return craft.apply(null, arguments); },
-  eat: function () { return eat.apply(null, arguments); },
-  newGame: function () { return newGame.apply(null, arguments); },
-  applyShot: applyShot,
-  get G() { return G; }
-};
+function autoStep(dt) {
+  auto.thinkT -= dt;
+  if (auto.thinkT <= 0) {
+    auto.thinkT = 0.2;
+    autoThink();
+  }
+  const t = auto.target;
+  if (!t) { input.virtual.x = 0; input.virtual.y = 0; return; }
+  const p = world.player;
+  const dx = t.x - p.x;
+  const dy = t.y - p.y;
+  const d = Math.hypot(dx, dy);
+  if (d <= t.r) { input.virtual.x = 0; input.virtual.y = 0; return; }
+  input.virtual.x = dx / d;
+  input.virtual.y = dy / d;
+}
 
-function boot() {
-  canvas = el('game');
-  if (!canvas) return;
-  ctx = canvas.getContext('2d');
-  canvas.width = VIEW_W;
-  canvas.height = VIEW_H;
-  var tscale = parseFloat(getParam('timescale') || '1');
-  TIMESCALE = (!isNaN(tscale) && tscale > 0) ? tscale : 1;
-  initInput(canvas);
-  initUI();
-  loadAllAssets().then(function () {
-    newGame(getParam('seed') || 'ashfall-1');
-    buildWorld(G.seed);
-    showTitle();
-    updateHUD();
-    var shot = getParam('shot');
-    if (shot) {
-      startGame();
-      applyShot(shot);
+function snapshot() {
+  const p = world.player;
+  return {
+    phase: world.phase, day: world.day, night: world.night,
+    won: world.won, lost: world.lost, loseReason: world.loseReason,
+    hp: Math.round(p.hp), hunger: Math.round(p.hunger), warmth: Math.round(p.warmth),
+    x: Math.round(p.x), y: Math.round(p.y),
+    wood: world.inv.wood, stone: world.inv.stone, fiber: world.inv.fiber,
+    berries: world.inv.berries, meat: world.inv.meat, torch: world.inv.torch,
+    axe: world.inv.axe, spear: world.inv.spear, shelter: world.inv.shelter,
+    pyreBuilt: world.pyre.built, pyreLit: world.pyre.lit,
+    notesFound: world.stats.notesFound, wolves: world.wolves.length,
+    wolvesKilled: world.stats.wolvesKilled, time: Math.round(world.time),
+    running, paused,
+  };
+}
+
+// Debug handle for the play-test driver (and nothing else).
+window.__ashfall = { snapshot, start: startGame, version: 'ashfall-v2' };
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt0 = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  if (input.tapped('pause') && running) {
+    paused = !paused;
+    ui.showPause(paused);
+  }
+  if (input.tapped('mute')) muted = !muted;
+
+  if (running && !paused && !world.won && !world.lost) {
+    for (let s = 0; s < SPEED; s++) {
+      if (AUTO) autoStep(dt0);
+      updateWorld(world, input, dt0);
+      input.endStep();
+      elapsed += dt0;
+      if (world.won || world.lost) break;
     }
-    requestAnimationFrame(function (ts) {
-      LAST = ts;
-      requestAnimationFrame(loop);
-    });
-  });
+    drainLogSounds();
+    checkEnd();
+  } else {
+    input.endStep();
+  }
+
+  updateCamera();
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.save();
+  ctx.translate(-cam.x, -cam.y);
+  drawWorld(ctx, world, cam, elapsed);
+  ctx.restore();
+
+  if (running) {
+    const act = world.won || world.lost ? null : contextAction(world);
+    ui.render(world, act ? act.label : null);
+  }
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', boot);
-} else {
-  boot();
-}
+ui.showStart();
+updateCamera();
+requestAnimationFrame(frame);
