@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ashfall Isle — Survive 5 Nights</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="game" width="1280" height="720" aria-label="Ashfall Isle survival game"></canvas>
+
+    <div id="hud">
+      <div class="topbar">
+        <span id="hud-day">DAY 1 / 6</span>
+        <span id="hud-phase">Day 1 — Morning</span>
+        <span id="hud-clock">01:15 to dusk</span>
+        <span id="weather">☀️ Clear</span>
+        <span id="threat">No wolves near</span>
+      </div>
+      <div class="stats">
+        <div class="row">
+          <span class="label">HP</span>
+          <div class="bar"><div id="hud-hp-fill"></div></div>
+          <span id="hud-hp-text">100/100</span>
+        </div>
+        <div class="row">
+          <span class="label">Hunger</span>
+          <div class="bar"><div id="hud-hunger-fill"></div></div>
+          <span id="hud-hunger-text">100/100</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="side-left">
+      <h3>OBJECTIVES</h3>
+      <ul id="obj-list"></ul>
+      <h3>LOG</h3>
+      <div id="log"></div>
+    </div>
+
+    <div id="side-right">
+      <h3>PACK</h3>
+      <div class="inv-grid">
+        <div class="inv-row"><span>🪵 Wood</span><span id="inv-wood">0</span></div>
+        <div class="inv-row"><span>🪨 Stone</span><span id="inv-stone">0</span></div>
+        <div class="inv-row"><span>🌾 Fiber</span><span id="inv-fiber">0</span></div>
+        <div class="inv-row"><span>🫐 Berries</span><span id="inv-berry">0</span></div>
+        <div class="inv-row"><span>🍖 Raw meat</span><span id="inv-meat">0</span></div>
+        <div class="inv-row"><span>🍗 Cooked</span><span id="inv-cooked">0</span></div>
+        <div class="inv-row"><span>🗡️ Spear</span><span id="inv-spear">—</span></div>
+      </div>
+    </div>
+
+    <div id="craft-bar">
+      <button data-craft="campfire">🔥 Campfire <small>5🪵 3🪨 [1]</small></button>
+      <button data-craft="shelter">⛺ Shelter <small>8🪵 4🌾 [2]</small></button>
+      <button data-craft="spearWood">🗡️ Wooden Spear <small>3🪵 [3]</small></button>
+      <button data-craft="spearStone">🗡️ Stone Spear <small>3🪵 2🪨 [4]</small></button>
+      <button data-craft="pyre">📡 Signal Pyre <small>12🪵 6🪨 6🌾 [5]</small></button>
+      <button data-eat="berry">🫐 Eat berry [Q]</button>
+      <button data-eat="cooked">🍗 Eat cooked [X]</button>
+      <button data-cook="1">🍳 Cook meat [C]</button>
+    </div>
+
+    <div id="msg"></div>
+    <div id="hint">WASD/arrows move · Click / Space attack · E interact · 1-5 craft · Q eat berry · X eat cooked · C cook · P pause</div>
+
+    <div id="title-screen">
+      <img id="title-art-img" src="./assets/hero.jpg" alt="Ashfall Isle at dusk">
+      <h1>ASHFALL ISLE</h1>
+      <p class="tag">Survive 5 nights. Light the signal pyre. Go home.</p>
+      <div id="title-features">5 nights · day/night cycle · gather &amp; craft · ember wolves · trader Mara · signal-pyre finale</div>
+      <button id="btn-start">▶ Begin — wash ashore</button>
+      <p class="controls">WASD move · Click/Space attack · E interact · 1–5 craft · Q/X eat · C cook · P pause</p>
+    </div>
+
+    <div id="win-screen" class="hidden">
+      <h1>🏆 RESCUED!</h1>
+      <div id="win-stats"></div>
+      <button id="btn-again">Play again</button>
+    </div>
+
+    <div id="over-screen" class="hidden">
+      <h1>💀 THE ISLAND KEEPS YOU</h1>
+      <div id="over-reason"></div>
+      <button id="btn-restart">Try again</button>
+    </div>
+
+    <div id="pause-screen" class="hidden">
+      <h1>PAUSED</h1>
+      <p>Press P to resume.</p>
+    </div>
+
+    <div id="dialog" class="hidden">
+      <h2 id="dialog-title"></h2>
+      <div id="dialog-body"></div>
+      <div id="dialog-buttons"></div>
+    </div>
+
+    <p id="status" role="status" aria-live="polite"></p>
+  </div>
+
+  <script src="./src/util.js"></script>
+  <script src="./src/state.js"></script>
+  <script src="./src/world.js"></script>
+  <script src="./src/input.js"></script>
+  <script src="./src/ui.js"></script>
+  <script src="./src/main.js"></script>
+</body>
+</html>
